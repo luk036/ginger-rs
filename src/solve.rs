@@ -5,7 +5,9 @@
 //! multi-threaded, or atomic variant based on the problem size
 //! ([`should_parallelize`]) or an explicit [`SolveMode`].
 
-use crate::aberth::{aberth, aberth_atomic, aberth_autocorr, aberth_mt};
+use crate::aberth::{
+    aberth, aberth_atomic, aberth_autocorr, aberth_autocorr_atomic, aberth_autocorr_mt, aberth_mt,
+};
 use crate::autocorr::{pbairstow_autocorr, pbairstow_autocorr_atomic, pbairstow_autocorr_mt};
 use crate::execution_policy::should_parallelize;
 use crate::rootfinding::{pbairstow_even, pbairstow_even_atomic, pbairstow_even_mt, Options};
@@ -87,18 +89,28 @@ pub fn solve_pbairstow_autocorr(
     }
 }
 
-/// Aberth solver for autocorrelation polynomials.
+/// Aberth solver for autocorrelation polynomials with policy selection.
 ///
-/// Only the single-threaded variant exists in this crate, so every mode
-/// delegates to [`aberth_autocorr`].
-#[inline]
+/// `Automatic` dispatches to the multi-threaded variant when
+/// [`should_parallelize`] holds, otherwise to the single-threaded variant.
 pub fn solve_aberth_autocorr(
     coeffs: &[f64],
     zs: &mut [Complex<f64>],
     options: &Options,
-    _mode: SolveMode,
+    mode: SolveMode,
 ) -> (usize, bool) {
-    aberth_autocorr(coeffs, zs, options)
+    match mode {
+        SolveMode::Sequential => aberth_autocorr(coeffs, zs, options),
+        SolveMode::MultiThreaded => aberth_autocorr_mt(coeffs, zs, options),
+        SolveMode::Atomic => aberth_autocorr_atomic(coeffs, zs, options),
+        SolveMode::Automatic => {
+            if should_parallelize(zs.len()) {
+                aberth_autocorr_mt(coeffs, zs, options)
+            } else {
+                aberth_autocorr(coeffs, zs, options)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -137,6 +149,25 @@ mod tests {
         let mut zrs = crate::aberth::initial_aberth(&coeffs);
         let (_, found) = solve_aberth(&coeffs, &mut zrs, &Options::default(), SolveMode::Atomic);
         assert!(found);
+    }
+
+    #[test]
+    fn test_solve_aberth_autocorr_all_modes() {
+        let coeffs = vec![10.0, 34.0, 75.0, 94.0, 150.0, 94.0, 75.0, 34.0, 10.0];
+        for mode in [
+            SolveMode::Automatic,
+            SolveMode::Sequential,
+            SolveMode::MultiThreaded,
+            SolveMode::Atomic,
+        ] {
+            let mut zrs = crate::aberth::initial_aberth_autocorr(&coeffs);
+            let (_, found) = solve_aberth_autocorr(&coeffs, &mut zrs, &Options::default(), mode);
+            assert!(found, "mode {mode:?} failed to converge");
+            let monic = crate::aberth::poly_from_autocorr_roots(&zrs);
+            for (a, b) in coeffs.iter().zip(monic.iter()) {
+                assert!((a - b * coeffs[0]).abs() < 1e-6);
+            }
+        }
     }
 
     #[test]

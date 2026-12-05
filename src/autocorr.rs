@@ -4,7 +4,7 @@
 //! variant of Bairstow's method where roots appear in reciprocal pairs.
 
 use crate::execution_policy::{atomic_decoupled_run, jacobi_mt_run, sequential_run, Step};
-use crate::rootfinding::{delta, horner, roots_from_quadratic, suppress_old, Options, Vec2};
+use crate::rootfinding::{delta_scalar, horner, roots_from_quadratic, suppress_old, Options, Vec2};
 use crate::scaling::scaled_coeffs;
 use crate::seqlock::AtomicVec2;
 use num_complex::Complex;
@@ -49,7 +49,7 @@ impl Step<Vec2> for AutocorrBairstowStep<'_> {
         }
         let vrin = Vec2::new(-vri.x_, 1.0) / vri.y_;
         suppress_old(&mut v_big_a, &mut v_big_a1, &vri, &vrin);
-        let dt = delta(&v_big_a, &vri, &v_big_a1); // Gauss-Seidel fashion
+        let dt = delta_scalar(&v_big_a, &vri, &v_big_a1); // Gauss-Seidel fashion
         (tol_i, Some(vri - dt))
     }
 }
@@ -248,10 +248,12 @@ pub fn extract_autocorr(vr: Vec2) -> Vec2 {
     let hr = r / 2.0;
     let d = hr * hr + q;
     if d < 0.0 {
-        // complex conjugate root
+        // Complex conjugate roots: only reflect when |q| > 1.
         if q < -1.0 {
             return Vec2::new(-r, 1.0) / q;
         }
+        // else no need to change
+        return vr;
     }
     // two real roots
     let mut a1 = hr + (if hr >= 0.0 { d.sqrt() } else { -d.sqrt() });
@@ -262,14 +264,14 @@ pub fn extract_autocorr(vr: Vec2) -> Vec2 {
             a2 = 1.0 / a2;
         }
         a1 = 1.0 / a1;
-        return Vec2::new(a1 + a2, -a1 * a2);
-    }
-    if a2.abs() > 1.0 {
+        Vec2::new(a1 + a2, -a1 * a2)
+    } else if a2.abs() > 1.0 {
         a2 = 1.0 / a2;
-        return Vec2::new(a1 + a2, -a1 * a2);
+        Vec2::new(a1 + a2, -a1 * a2)
+    } else {
+        // else no need to change
+        vr
     }
-    // else no need to change
-    vr
 }
 
 /// Reconstruct a monic polynomial from its autocorrelation quadratic factors

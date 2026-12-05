@@ -552,6 +552,13 @@ impl<T: Clone + Num> Zero for Vector2<T> {
     }
 }
 
+impl<T: std::fmt::Display> std::fmt::Display for Vector2<T> {
+    /// Formats the vector as `{x, y}`, matching the C++ `operator<<`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{{{}, {}}}", self.x_, self.y_)
+    }
+}
+
 // #[cfg(test)]
 // fn hash<T: hash::Hash>(x: &T) -> u64 {
 //     use std::collections::hash_map::RandomState;

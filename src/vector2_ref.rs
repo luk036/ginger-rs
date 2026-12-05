@@ -34,6 +34,18 @@ impl<'a> Vector2Ref<'a> {
         Vector2Ref { x, y }
     }
 
+    /// Current value of the x component.
+    #[inline]
+    pub fn x(&self) -> f64 {
+        *self.x
+    }
+
+    /// Current value of the y component.
+    #[inline]
+    pub fn y(&self) -> f64 {
+        *self.y
+    }
+
     /// Computes the dot product of this vector with another vector.
     ///
     /// $$\vec{a} \cdot \vec{b} = a_x b_x + a_y b_y$$
@@ -204,6 +216,13 @@ impl<'a> Vector2Ref<'a> {
     pub fn div_assign(&mut self, alpha: f64) {
         *self.x /= alpha;
         *self.y /= alpha;
+    }
+}
+
+impl std::fmt::Display for Vector2Ref<'_> {
+    /// Formats the vector as `{x, y}`, matching the C++ `operator<<`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{{{}, {}}}", self.x(), self.y())
     }
 }
 

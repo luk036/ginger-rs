@@ -370,6 +370,80 @@ pub fn aberth_autocorr(
     sequential_run(zs, options, &step)
 }
 
+/// Multi-threading Aberth's method for auto-correlation polynomials.
+///
+/// This is the Jacobi (snapshot + per-iteration barrier) variant of
+/// [`aberth_autocorr`]: every root is corrected in parallel against a frozen
+/// snapshot, so the iteration is order-independent. Small problems
+/// (`zs.len() <= PARALLEL_THRESHOLD`) fall back to the sequential variant.
+///
+/// Mirrors `aberth_autocorr_mt` in ginger-cpp's `aberth_mt.hpp`.
+///
+/// # Examples
+///
+/// ```
+/// use ginger::rootfinding::Options;
+/// use ginger::aberth::{initial_aberth_autocorr, aberth_autocorr_mt};
+///
+/// let coeffs = vec![10.0, 34.0, 75.0, 94.0, 150.0, 94.0, 75.0, 34.0, 10.0];
+/// let mut zrs = initial_aberth_autocorr(&coeffs);
+/// let (niter, found) = aberth_autocorr_mt(&coeffs, &mut zrs, &Options::default());
+///
+/// assert!(niter > 0);
+/// assert!(found);
+/// ```
+pub fn aberth_autocorr_mt(
+    coeffs: &[f64],
+    zs: &mut [Complex<f64>],
+    options: &Options,
+) -> (usize, bool) {
+    let scaled = scaled_coeffs(coeffs);
+    let coeffs1 = derivative_coeffs(&scaled);
+    let step = AberthAutocorrStep {
+        coeffs: &scaled,
+        coeffs1: &coeffs1,
+    };
+    jacobi_mt_run(zs, options, &step)
+}
+
+/// Atomic (decoupled) multi-threading Aberth's method for auto-correlation
+/// polynomials.
+///
+/// This is the atomic variant of [`aberth_autocorr`]: a single seqlock buffer
+/// is built once, each thread owns a chunk of root slots (single-writer,
+/// multi-reader), and every thread iterates independently with no
+/// per-iteration barrier. The returned iteration count is the maximum across
+/// threads and is non-deterministic; `found` is true only if every chunk
+/// converged.
+///
+/// Mirrors `aberth_autocorr_atomic` in ginger-cpp's `aberth_atomic.hpp`.
+///
+/// # Examples
+///
+/// ```
+/// use ginger::rootfinding::Options;
+/// use ginger::aberth::{initial_aberth_autocorr, aberth_autocorr_atomic};
+///
+/// let coeffs = vec![10.0, 34.0, 75.0, 94.0, 150.0, 94.0, 75.0, 34.0, 10.0];
+/// let mut zrs = initial_aberth_autocorr(&coeffs);
+/// let (_niter, found) = aberth_autocorr_atomic(&coeffs, &mut zrs, &Options::default());
+///
+/// assert!(found);
+/// ```
+pub fn aberth_autocorr_atomic(
+    coeffs: &[f64],
+    zs: &mut [Complex<f64>],
+    options: &Options,
+) -> (usize, bool) {
+    let scaled = scaled_coeffs(coeffs);
+    let coeffs1 = derivative_coeffs(&scaled);
+    let step = AberthAutocorrStep {
+        coeffs: &scaled,
+        coeffs1: &coeffs1,
+    };
+    atomic_decoupled_run(zs, options, &step)
+}
+
 /// Reconstruct a monic polynomial from its roots using Leja ordering
 ///
 /// $$ P(x) = \prod_{i=1}^n (x - r_i) = x^n + a_{n-1} x^{n-1} + \cdots + a_0 $$
@@ -570,6 +644,60 @@ mod tests {
         let (niter, found) = aberth_autocorr(&coeffs, &mut zrs, &Options::default());
         assert!(niter <= 7);
         assert!(found);
+    }
+
+    #[test]
+    fn test_aberth_autocorr_mt() {
+        let coeffs = vec![10.0, 34.0, 75.0, 94.0, 150.0, 94.0, 75.0, 34.0, 10.0];
+        let mut zrs = initial_aberth_autocorr(&coeffs);
+        let (niter, found) = aberth_autocorr_mt(&coeffs, &mut zrs, &Options::default());
+        assert!(found);
+        assert!(niter <= 14, "niter={niter}");
+    }
+
+    #[test]
+    fn test_aberth_autocorr_atomic() {
+        let coeffs = vec![10.0, 34.0, 75.0, 94.0, 150.0, 94.0, 75.0, 34.0, 10.0];
+        let mut zrs = initial_aberth_autocorr(&coeffs);
+        let (niter, found) = aberth_autocorr_atomic(&coeffs, &mut zrs, &Options::default());
+        assert!(found);
+        assert!(niter <= 30, "niter={niter}");
+    }
+
+    #[test]
+    fn test_aberth_autocorr_mt_reconstruction() {
+        let coeffs = vec![10.0, 34.0, 75.0, 94.0, 150.0, 94.0, 75.0, 34.0, 10.0];
+        let mut zrs = initial_aberth_autocorr(&coeffs);
+        let (_, found) = aberth_autocorr_mt(&coeffs, &mut zrs, &Options::default());
+        assert!(found);
+        let monic = poly_from_autocorr_roots(&zrs);
+        let scale = coeffs[0];
+        for (i, c) in coeffs.iter().enumerate() {
+            assert!(
+                (monic[i] * scale - c).abs() < 1e-8,
+                "coefficient {i} mismatch: {} vs {}",
+                monic[i] * scale,
+                c
+            );
+        }
+    }
+
+    #[test]
+    fn test_aberth_autocorr_atomic_reconstruction() {
+        let coeffs = vec![10.0, 34.0, 75.0, 94.0, 150.0, 94.0, 75.0, 34.0, 10.0];
+        let mut zrs = initial_aberth_autocorr(&coeffs);
+        let (_, found) = aberth_autocorr_atomic(&coeffs, &mut zrs, &Options::default());
+        assert!(found);
+        let monic = poly_from_autocorr_roots(&zrs);
+        let scale = coeffs[0];
+        for (i, c) in coeffs.iter().enumerate() {
+            assert!(
+                (monic[i] * scale - c).abs() < 1e-8,
+                "coefficient {i} mismatch: {} vs {}",
+                monic[i] * scale,
+                c
+            );
+        }
     }
 
     #[test]

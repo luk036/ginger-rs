@@ -1,4 +1,5 @@
 use super::horner::horner_eval_f;
+use super::vector2_ref::Vector2Ref;
 use super::{Matrix2, Vector2};
 use crate::execution_policy::{atomic_decoupled_run, jacobi_mt_run, sequential_run, Step};
 use crate::scaling::scaled_coeffs;
@@ -20,7 +21,7 @@ type Mat2 = Matrix2<f64>;
 /// * `tol_ind`: The `tol_ind` property in the `Options` struct represents the tolerance for individual
 ///   values. It is a floating-point number (`f64`) that determines the acceptable difference between the
 ///   expected value and the actual value for each element in a calculation or comparison.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
     pub max_iters: usize,
     pub tolerance: f64,
@@ -64,6 +65,31 @@ impl Default for Options {
 pub fn make_adjoint(vr: &Vec2, vp: &Vec2) -> Mat2 {
     let (r, q) = (vr.x_, vr.y_);
     let (p, s) = (vp.x_, vp.y_);
+    Mat2::new(
+        Vector2::<f64>::new(s, -p),
+        Vector2::<f64>::new(-p * q, p * r + s),
+    )
+}
+
+/// Adjoint matrix from a factor direction and a suppression vector.
+///
+/// C++ spelling of [`make_adjoint`], kept for API parity with
+/// `ginger::makeadjoint` in ginger-cpp.
+#[inline]
+pub fn makeadjoint(vr: &Vec2, vp: &Vec2) -> Mat2 {
+    make_adjoint(vr, vp)
+}
+
+/// Reference-based adjoint matrix (`makeadjoint_ref` in ginger-cpp).
+///
+/// Identical to [`make_adjoint`] but reads the suppression vector from a
+/// [`Vector2Ref`].
+#[inline]
+pub fn makeadjoint_ref(vr: &Vec2, vp: &Vector2Ref<'_>) -> Mat2 {
+    let r = vr.x_;
+    let q = vr.y_;
+    let p = vp.x();
+    let s = vp.y();
     Mat2::new(
         Vector2::<f64>::new(s, -p),
         Vector2::<f64>::new(-p * q, p * r + s),
@@ -134,6 +160,17 @@ pub fn delta(v_big_a: &Vec2, vr: &Vec2, vp: &Vec2) -> Vec2 {
     mp.mdot(v_big_a) / mp.det() // 6 mul's + 2 div's
 }
 
+/// Reference-based Newton correction (`delta_ref` in ginger-cpp).
+///
+/// Identical to [`delta`] but reads the remainder and suppression vector from
+/// [`Vector2Ref`] handles.
+#[inline]
+pub fn delta_ref(v_big_a: &Vector2Ref<'_>, vr: &Vec2, vp: &Vector2Ref<'_>) -> Vec2 {
+    let v_big_a = Vec2::new(v_big_a.x(), v_big_a.y());
+    let mp = makeadjoint_ref(vr, vp);
+    mp.mdot(&v_big_a) / mp.det()
+}
+
 /// delta 1 for ri - rj
 ///
 /// Computes the Newton correction using the adjoint of $(vr, vp)$:
@@ -158,6 +195,29 @@ pub fn delta1(v_big_a: &Vec2, vr: &Vec2, vp: &Vec2) -> Vec2 {
     let (p, s) = (vp.x_, vp.y_);
     let mp = Matrix2::new(Vec2::new(-s, -p), Vec2::new(p * q, p * r - s));
     mp.mdot(v_big_a) / mp.det() // 6 mul's + 2 div's
+}
+
+/// Scalar (matrix-free) Newton correction for Bairstow's method.
+///
+/// Directly solves the 2x2 Jacobian system by Cramer's rule:
+///
+/// ```text
+/// Adj = [[s, -p], [-p*q, p*r + s]],  det = s*(p*r + s) - p*p*q
+/// result = (Adj * vA) / det
+/// ```
+///
+/// Avoids `Matrix2`/`Vector2` temporaries in the hot loop. This is the
+/// variant used by both Bairstow steps in ginger-cpp.
+#[inline]
+pub fn delta_scalar(v_big_a: &Vec2, vr: &Vec2, vp: &Vec2) -> Vec2 {
+    let r = vr.x_;
+    let q = vr.y_;
+    let p = vp.x_;
+    let s = vp.y_;
+    let det = s * (p * r + s) - p * p * q;
+    let mx = s * v_big_a.x_ - p * v_big_a.y_;
+    let my = -p * q * v_big_a.x_ + (p * r + s) * v_big_a.y_;
+    Vec2::new(mx / det, my / det)
 }
 
 /// The `suppress_old` function performs zero suppression on a set of vectors.
@@ -258,6 +318,32 @@ pub fn suppress(v_big_a: &Vec2, v_big_a1: &Vec2, vri: &Vec2, vrj: &Vec2) -> (Vec
     (va, va1)
 }
 
+/// Alternative zero-suppression step using `vrj` in the adjoint matrix.
+///
+/// In-place variant matching `suppress2` in ginger-cpp:
+///
+/// ```text
+/// vp = vri - vrj,  Adj = [[s, -p], [-p*vrj.y, p*vrj.x + s]]
+/// e  = det(Adj)
+/// vA1 <- vA1 * e - Adj * vA
+/// vA  <- vA * e
+/// ```
+///
+/// The scaling by `e` (which may tend to zero) is part of the formulation.
+#[inline]
+pub fn suppress2(v_big_a: &mut Vec2, v_big_a1: &mut Vec2, vri: &Vec2, vrj: &Vec2) {
+    let vp = vri - vrj;
+    let (p, s) = (vp.x_, vp.y_);
+    let m_adjoint = Mat2::new(
+        Vector2::<f64>::new(s, -p),
+        Vector2::<f64>::new(-p * vrj.y_, p * vrj.x_ + s),
+    );
+    let e = m_adjoint.det();
+    let va = m_adjoint.mdot(v_big_a);
+    *v_big_a1 = *v_big_a1 * e - va;
+    *v_big_a *= e;
+}
+
 /// The `horner` function implements synthetic division by a quadratic factor $$ x^2 - r x - q $$.
 ///
 /// Given polynomial $$ P(x) = \sum_{k=0}^{n} a_k x^{n-k} $$, the recurrence for the quotient
@@ -302,6 +388,82 @@ pub fn horner(coeffs: &mut [f64], degree: usize, vr: &Vec2) -> Vec2 {
         coeffs[idx + 2] += coeffs[idx] * q;
     }
     Vector2::<f64>::new(coeffs[degree - 1], coeffs[degree])
+}
+
+/// In-place Horner evaluation of a real polynomial at `z`.
+///
+/// Accumulates into the coefficient slice (which is corrupted in the process,
+/// so callers must pass a scratch copy). Returns `P(z)`:
+///
+/// ```text
+/// for k in 0..degree: coeffs[k + 1] += coeffs[k] * z
+/// return coeffs[degree]
+/// ```
+///
+/// # Examples
+///
+/// ```
+/// use ginger::rootfinding::horner_eval;
+///
+/// let mut h = vec![1.0, 2.0, 3.0, 4.0];
+/// assert_eq!(horner_eval(&mut h, 3, 1.0), 10.0);
+/// let mut h = vec![1.0, 2.0, 3.0, 4.0];
+/// assert_eq!(horner_eval(&mut h, 2, 1.0), 6.0);
+/// ```
+#[inline]
+pub fn horner_eval(coeffs: &mut [f64], degree: usize, z: f64) -> f64 {
+    for idx in 0..degree {
+        coeffs[idx + 1] += coeffs[idx] * z;
+    }
+    coeffs[degree]
+}
+
+/// Find a single quadratic factor of a real polynomial with Bairstow's method.
+///
+/// Starting from `vr = (r, q)` representing `x^2 - r*x - q`, each iteration
+/// performs one Newton correction on the two unknowns `(r, q)`:
+///
+/// ```text
+/// vA  = remainder of P / (x^2 - r*x - q)        (Horner)
+/// vA1 = remainder of P / (x^2 - r*x - q)^2      (Horner, degree - 2)
+/// vr <- vr - delta(vA, vr, vA1)
+/// ```
+///
+/// Convergence is declared when `max(|vA.x|, |vA.y|) < options.tolerance`.
+///
+/// # Examples
+///
+/// ```
+/// use ginger::rootfinding::{bairstow, Options};
+/// use ginger::vector2::Vector2;
+///
+/// // x^3 - 6x^2 + 11x - 6 = (x-1)(x-2)(x-3); find x^2 - 5x + 6.
+/// let coeffs = vec![1.0, -6.0, 11.0, -6.0];
+/// let mut vr = Vector2::new(4.9, -5.9);
+/// let (_niter, found) = bairstow(&coeffs, &mut vr, &Options::default());
+/// assert!(found);
+/// ```
+pub fn bairstow(coeffs: &[f64], vr: &mut Vec2, options: &Options) -> (usize, bool) {
+    let scaled = scaled_coeffs(coeffs);
+    let degree = scaled.len() - 1;
+    for niter in 0..options.max_iters {
+        let mut scratch = scaled.clone(); // horner corrupts the array
+        let v_big_a = horner(&mut scratch, degree, vr);
+        let tol = v_big_a.norm_inf();
+        if tol < options.tolerance {
+            return (niter, true);
+        }
+        // Second synthetic division reuses the coefficients corrupted by the
+        // first one, exactly as in the simultaneous Bairstow step.
+        let v_big_a1 = if degree >= 2 {
+            horner(&mut scratch, degree - 2, vr)
+        } else {
+            Vec2::new(0.0, 0.0)
+        };
+        let dt = delta(&v_big_a, vr, &v_big_a1);
+        *vr -= dt;
+    }
+    (options.max_iters, false)
 }
 
 /// The `initial_guess` function generates initial quadratic factor estimates for Bairstow's method.
@@ -385,7 +547,7 @@ impl Step<Vec2> for EvenBairstowStep<'_> {
             let vrj = get(j);
             suppress_old(&mut v_big_a, &mut v_big_a1, &vri, &vrj);
         }
-        let dt = delta(&v_big_a, &vri, &v_big_a1); // Gauss-Seidel fashion
+        let dt = delta_scalar(&v_big_a, &vri, &v_big_a1); // Gauss-Seidel fashion
         (tol_i, Some(vri - dt))
     }
 }
@@ -638,11 +800,114 @@ mod tests {
     }
 
     #[test]
+    fn test_delta_scalar_matches_delta() {
+        let v_big_a = Vector2::new(1.0, 2.0);
+        let vr = Vector2::new(-2.0, 0.0);
+        let vp = Vector2::new(4.0, 5.0);
+        let dm = delta(&v_big_a, &vr, &vp);
+        let ds = delta_scalar(&v_big_a, &vr, &vp);
+        assert_approx_eq!(dm.x_, ds.x_);
+        assert_approx_eq!(dm.y_, ds.y_);
+    }
+
+    #[test]
+    fn test_delta_ref_matches_delta() {
+        let (mut a_x, mut a_y) = (1.0, 2.0);
+        let (mut p_x, mut p_y) = (4.0, 5.0);
+        let v_big_a = Vector2Ref::new(&mut a_x, &mut a_y);
+        let vp = Vector2Ref::new(&mut p_x, &mut p_y);
+        let vr = Vector2::new(-2.0, 0.0);
+
+        let dr = delta_ref(&v_big_a, &vr, &vp);
+        let dd = delta(&Vector2::new(1.0, 2.0), &vr, &Vector2::new(4.0, 5.0));
+        assert_approx_eq!(dr.x_, dd.x_);
+        assert_approx_eq!(dr.y_, dd.y_);
+    }
+
+    #[test]
+    fn test_suppress2() {
+        let mut v_big_a = Vector2::new(3.0, 3.0);
+        let mut v_big_a1 = Vector2::new(1.0, 2.0);
+        let vri = Vector2::new(-2.0, 0.0);
+        let vrj = Vector2::new(4.0, 5.0);
+
+        suppress2(&mut v_big_a, &mut v_big_a1, &vri, &vrj);
+        assert_ne!(v_big_a.x_, 3.0);
+        assert_ne!(v_big_a.y_, 3.0);
+        assert_ne!(v_big_a1.x_, 1.0);
+        assert_ne!(v_big_a1.y_, 2.0);
+    }
+
+    #[test]
+    fn test_suppress2_order_independent() {
+        let vri = Vector2::new(-2.0, 0.0);
+        let vrj = Vector2::new(4.0, 5.0);
+        let vrk = Vector2::new(3.0, 7.0);
+        let vrl = Vector2::new(3.0, 7.0);
+
+        let mut v_big_a = Vector2::new(3.0, 3.0);
+        let mut v_big_a1 = Vector2::new(1.0, 2.0);
+        suppress2(&mut v_big_a, &mut v_big_a1, &vri, &vrj);
+        suppress2(&mut v_big_a, &mut v_big_a1, &vri, &vrk);
+        suppress2(&mut v_big_a, &mut v_big_a1, &vri, &vrl);
+        let dr1 = v_big_a;
+
+        let mut v_big_a = Vector2::new(3.0, 3.0);
+        let mut v_big_a1 = Vector2::new(1.0, 2.0);
+        suppress2(&mut v_big_a, &mut v_big_a1, &vri, &vrl);
+        suppress2(&mut v_big_a, &mut v_big_a1, &vri, &vrk);
+        suppress2(&mut v_big_a, &mut v_big_a1, &vri, &vrj);
+        let dr2 = v_big_a;
+
+        assert_approx_eq!(dr1.dot(&dr1), dr2.dot(&dr2));
+    }
+
+    #[test]
+    fn test_suppress2_matches_suppress() {
+        let v_big_a = Vector2::new(3.0, 3.0);
+        let v_big_a1 = Vector2::new(1.0, 2.0);
+        let vri = Vector2::new(-2.0, 0.0);
+        let vrj = Vector2::new(4.0, 5.0);
+
+        let (va, va1) = suppress(&v_big_a, &v_big_a1, &vri, &vrj);
+        let dr1 = delta(&va, &vri, &va1);
+
+        let mut vb = v_big_a;
+        let mut vb1 = v_big_a1;
+        suppress2(&mut vb, &mut vb1, &vri, &vrj);
+        let dr2 = delta(&vb, &vri, &vb1);
+
+        assert_approx_eq!(dr1.dot(&dr1), dr2.dot(&dr2));
+    }
+
+    #[test]
     fn test_horner_eval() {
         let coeffs = vec![10.0, 34.0, 75.0, 94.0, 150.0, 94.0, 75.0, 34.0, 10.0];
         let result = horner_eval_f(&coeffs, 2.0);
 
         assert_eq!(result, 18250.0);
+    }
+
+    #[test]
+    fn test_horner_eval_in_place() {
+        let mut h = vec![1.0, 2.0, 3.0, 4.0];
+        assert_eq!(horner_eval(&mut h, 3, 1.0), 10.0);
+
+        let mut h = vec![1.0, 2.0, 3.0, 4.0];
+        assert_eq!(horner_eval(&mut h, 2, 1.0), 6.0);
+    }
+
+    #[test]
+    fn test_bairstow_single_factor() {
+        // x^3 - 6x^2 + 11x - 6 = (x-1)(x-2)(x-3); find x^2 - 5x + 6.
+        let coeffs = vec![1.0, -6.0, 11.0, -6.0];
+        let options = Options::default();
+        let mut vr = Vector2::new(4.9, -5.9);
+        let (niter, found) = bairstow(&coeffs, &mut vr, &options);
+
+        assert!(found, "bairstow failed after {niter} iterations");
+        assert!((vr.x_ - 5.0).abs() < 1e-6, "r = {}", vr.x_);
+        assert!((vr.y_ + 6.0).abs() < 1e-6, "q = {}", vr.y_);
     }
 
     #[test]

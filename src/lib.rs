@@ -8,9 +8,16 @@
 //! * `horner` - Implements Horner's method for polynomial evaluation.
 //! * `matrix2` - Implements a simple 2x2 matrix.
 //! * `rootfinding` - Implements the Bairstow's method for finding the roots of a polynomial.
+//! * `autocorr` - Implements Bairstow's method for palindromic (auto-correlation) polynomials.
+//! * `solve` - Facade entry points that auto-select the execution policy.
 //! * `leja_order` - Implements the Leja ordering.
+//! * `scaling` - Coefficient scaling for scale-invariant convergence.
+//! * `seqlock` - Atomic pairs backing the decoupled multi-threading policy.
 //! * `vector2` - Implements a simple 2D vector.
 //! * `vector2_ref` - Implements a simple 2D vector reference.
+//! * `logger` - File-backed logging helper (parity with ginger-cpp's spdlog wrapper).
+//! * `robin` - Robin Hood cycle iteration used by the atomic policy.
+//! * `thread_pool` - Minimal fixed-size thread pool.
 
 /// This module provides precomputed low-discrepancy sequence table lookups.
 pub mod tables;
@@ -39,6 +46,15 @@ pub mod solve;
 /// This module implements the Leja ordering.
 pub mod leja_order;
 
+/// This module provides file-backed logging (parity with ginger-cpp).
+pub mod logger;
+
+/// This module provides the Robin Hood cycle iteration data structure.
+pub mod robin;
+
+/// This module provides a minimal fixed-size thread pool.
+pub mod thread_pool;
+
 /// This module provides coefficient scaling for scale-invariant convergence.
 pub mod scaling;
 
@@ -52,8 +68,8 @@ pub mod vector2;
 pub mod vector2_ref;
 
 pub use crate::aberth::{
-    aberth, aberth_atomic, aberth_autocorr, aberth_mt, initial_aberth, initial_aberth_autocorr,
-    poly_from_autocorr_roots, poly_from_roots,
+    aberth, aberth_atomic, aberth_autocorr, aberth_autocorr_atomic, aberth_autocorr_mt, aberth_mt,
+    initial_aberth, initial_aberth_autocorr, poly_from_autocorr_roots, poly_from_roots,
 };
 pub use crate::autocorr::{
     extract_autocorr, initial_autocorr, pbairstow_autocorr, pbairstow_autocorr_atomic,
@@ -61,16 +77,20 @@ pub use crate::autocorr::{
 };
 pub use crate::execution_policy::{should_parallelize, AtomicCell, PARALLEL_THRESHOLD};
 pub use crate::horner::{horner_eval_c, horner_eval_f};
+pub use crate::logger::log_with_spdlog;
 pub use crate::matrix2::Matrix2;
+pub use crate::robin::Robin;
 pub use crate::rootfinding::{
-    initial_guess, pbairstow_even, pbairstow_even_atomic, pbairstow_even_mt,
-    poly_from_quadratic_factors, Options, Vec2,
+    bairstow, delta, delta1, delta_scalar, horner, horner_eval, initial_guess, make_adjoint,
+    makeadjoint, pbairstow_even, pbairstow_even_atomic, pbairstow_even_mt,
+    poly_from_quadratic_factors, suppress, suppress2, suppress_old, Options, Vec2,
 };
 pub use crate::scaling::{derivative_coeffs, residual_scale, scaled_coeffs};
 pub use crate::seqlock::{AtomicComplex, AtomicVec2};
 pub use crate::solve::{
     solve_aberth, solve_aberth_autocorr, solve_pbairstow_autocorr, solve_pbairstow_even, SolveMode,
 };
+pub use crate::thread_pool::{get_thread_pool, ThreadPool};
 pub use crate::vector2::Vector2;
 
 #[cfg(test)]
