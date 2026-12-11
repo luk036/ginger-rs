@@ -514,6 +514,7 @@ pub fn poly_from_autocorr_roots(zs: &[Complex<f64>]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use approx_eq::assert_approx_eq;
 
     #[test]
     fn test_horner_eval() {
@@ -553,6 +554,153 @@ mod tests {
         let (niter, found) = aberth_atomic(&coeffs, &mut zrs, &Options::default());
         assert!(found);
         assert!(niter <= 14);
+    }
+
+    /// Degree-6 polynomial whose residual floors out above `Options::tolerance`:
+    /// the corrections stop changing, so the unguarded loops hit `max_iters`
+    /// without improving anything.
+    const STALL_COEFFS: [f64; 7] = [
+        0.03183710955322283,
+        6.144387824178509,
+        -3.2086912088995945,
+        -7.488296675657926,
+        -8.177010317925799,
+        2.1750991086679576,
+        6.955724038822833,
+    ];
+
+    /// Degree-4 polynomial (4 roots, so the atomic policy runs single-threaded)
+    /// with the same stalling behaviour.
+    const ATOMIC_STALL_COEFFS: [f64; 5] = [
+        0.014523531006027213,
+        -9.85682873062257,
+        2.925650063950741,
+        3.4169343636272913,
+        9.291771853022482,
+    ];
+
+    /// Largest residual at the roots, using the scaled coefficients.
+    fn aberth_residual(coeffs: &[f64], zs: &[Complex<f64>]) -> f64 {
+        let scaled = scaled_coeffs(coeffs);
+        zs.iter()
+            .map(|z| horner_eval_c(&scaled, z).l1_norm())
+            .fold(0.0_f64, f64::max)
+    }
+
+    #[test]
+    fn test_aberth_stall_guard_stops_early() {
+        let options = Options {
+            max_iters: 400,
+            ..Options::default()
+        };
+        let mut zs = initial_aberth(&STALL_COEFFS);
+        let (niter_on, converged_on) = aberth(&STALL_COEFFS, &mut zs, &options);
+
+        let options_off = Options {
+            stall_guard: false,
+            ..options
+        };
+        let mut zs_off = initial_aberth(&STALL_COEFFS);
+        let (niter_off, converged_off) = aberth(&STALL_COEFFS, &mut zs_off, &options_off);
+
+        assert_eq!(niter_off, 400);
+        assert!(!converged_off);
+        assert!(niter_on < niter_off);
+        // Stalled before the tolerance was met: an early stop, not a success.
+        assert!(!converged_on);
+        // The remaining iterations cannot refine the roots any further.
+        assert_approx_eq!(
+            aberth_residual(&STALL_COEFFS, &zs),
+            aberth_residual(&STALL_COEFFS, &zs_off)
+        );
+    }
+
+    #[test]
+    fn test_aberth_mt_stall_guard_stops_early() {
+        let options = Options {
+            max_iters: 400,
+            ..Options::default()
+        };
+        let mut zs = initial_aberth(&STALL_COEFFS);
+        let (niter_on, converged_on) = aberth_mt(&STALL_COEFFS, &mut zs, &options);
+
+        let options_off = Options {
+            stall_guard: false,
+            ..options
+        };
+        let mut zs_off = initial_aberth(&STALL_COEFFS);
+        let (niter_off, converged_off) = aberth_mt(&STALL_COEFFS, &mut zs_off, &options_off);
+
+        assert_eq!(niter_off, 400);
+        assert!(!converged_off);
+        assert!(niter_on < niter_off);
+        assert!(!converged_on);
+    }
+
+    #[test]
+    fn test_aberth_atomic_stall_guard_stops_early() {
+        let options = Options {
+            max_iters: 400,
+            ..Options::default()
+        };
+        let mut zs = initial_aberth(&ATOMIC_STALL_COEFFS);
+        let (niter_on, converged_on) = aberth_atomic(&ATOMIC_STALL_COEFFS, &mut zs, &options);
+
+        let options_off = Options {
+            stall_guard: false,
+            ..options
+        };
+        let mut zs_off = initial_aberth(&ATOMIC_STALL_COEFFS);
+        let (niter_off, converged_off) =
+            aberth_atomic(&ATOMIC_STALL_COEFFS, &mut zs_off, &options_off);
+
+        assert_eq!(niter_off, 400);
+        assert!(!converged_off);
+        assert!(niter_on < niter_off);
+        assert!(!converged_on);
+    }
+
+    #[test]
+    fn test_aberth_atomic_mt_skips_stall_guard() {
+        // With neighbours changing concurrently, a transitory plateau in one
+        // chunk is not evidence of representable progress, so the guard is
+        // deliberately not applied on the multi-threaded atomic path.
+        let options = Options {
+            max_iters: 400,
+            ..Options::default()
+        };
+        let mut zs = initial_aberth(&STALL_COEFFS);
+        let (niter_on, converged_on) = aberth_atomic(&STALL_COEFFS, &mut zs, &options);
+
+        let options_off = Options {
+            stall_guard: false,
+            ..options
+        };
+        let mut zs_off = initial_aberth(&STALL_COEFFS);
+        let (niter_off, converged_off) = aberth_atomic(&STALL_COEFFS, &mut zs_off, &options_off);
+
+        assert_eq!(niter_on, 400);
+        assert_eq!(niter_off, 400);
+        assert!(!converged_on);
+        assert!(!converged_off);
+    }
+
+    #[test]
+    fn test_stall_guard_leaves_convergent_runs_unchanged() {
+        let coeffs = vec![10.0, 34.0, 75.0, 94.0, 150.0, 94.0, 75.0, 34.0, 10.0];
+        let mut zs = initial_aberth(&coeffs);
+        let (niter_on, converged_on) = aberth(&coeffs, &mut zs, &Options::default());
+
+        let options_off = Options {
+            stall_guard: false,
+            ..Options::default()
+        };
+        let mut zs_off = initial_aberth(&coeffs);
+        let (niter_off, converged_off) = aberth(&coeffs, &mut zs_off, &options_off);
+
+        assert!(converged_on);
+        assert!(converged_off);
+        assert_eq!(niter_on, niter_off);
     }
 
     const FIR_COEFFS: [f64; 49] = [

@@ -83,7 +83,8 @@ pub use crate::robin::Robin;
 pub use crate::rootfinding::{
     bairstow, delta, delta1, delta_scalar, horner, horner_eval, initial_guess, make_adjoint,
     makeadjoint, pbairstow_even, pbairstow_even_atomic, pbairstow_even_mt,
-    poly_from_quadratic_factors, suppress, suppress2, suppress_old, Options, Vec2,
+    poly_from_quadratic_factors, stalled, suppress, suppress2, suppress_old, Options,
+    StallDetector, Vec2,
 };
 pub use crate::scaling::{derivative_coeffs, residual_scale, scaled_coeffs};
 pub use crate::seqlock::{AtomicComplex, AtomicVec2};
@@ -132,6 +133,7 @@ mod tests {
             max_iters: 2000,
             tolerance: 1e-12,
             tol_ind: 1e-15,
+            stall_guard: true,
         };
 
         let coeffs = vec![10.0, 34.0, 75.0, 94.0, 150.0, 94.0, 75.0, 34.0, 10.0];

@@ -9,7 +9,7 @@ use num_complex::Complex;
 pub type Vec2 = Vector2<f64>;
 type Mat2 = Matrix2<f64>;
 
-/// The below code defines a struct named Options with three fields: max_iters, tolerance, and tol_ind.
+/// Convergence options shared by the Bairstow and Aberth solvers.
 ///
 /// Properties:
 ///
@@ -21,24 +21,112 @@ type Mat2 = Matrix2<f64>;
 /// * `tol_ind`: The `tol_ind` property in the `Options` struct represents the tolerance for individual
 ///   values. It is a floating-point number (`f64`) that determines the acceptable difference between the
 ///   expected value and the actual value for each element in a calculation or comparison.
+/// * `stall_guard`: Whether the solvers stop early once the iteration residual fails to decrease
+///   beyond floating-point resolution. An absolute threshold on a residual that scales with the
+///   polynomial can be unreachable once the roots are as accurate as `f64` allows; without this
+///   guard the loop then runs to `max_iters` for no gain. Mirroring `ellalgo`'s distinction between
+///   `SolverStatus::Stalled` and `SolverStatus::Success`, such a stop reports `converged == false`
+///   with `niter < max_iters`, so a stalled run is distinguishable from an iteration-cap run
+///   (`niter == max_iters`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
     pub max_iters: usize,
     pub tolerance: f64,
     pub tol_ind: f64,
+    pub stall_guard: bool,
 }
 
 /// The below code is implementing the `Default` trait for the `Options` struct in Rust. The `Default`
 /// trait provides a default value for a type, which can be used when creating an instance of the type
 /// without specifying any values. In this case, the `default` function is defined to return an instance
-/// of the `Options` struct with default values for the `max_iters`, `tolerance`, and `tol_ind` fields.
+/// of the `Options` struct with default values for the `max_iters`, `tolerance`, `tol_ind`, and
+/// `stall_guard` fields.
 impl Default for Options {
     fn default() -> Self {
         Options {
             max_iters: 2000,
             tolerance: 1e-12,
             tol_ind: 1e-15,
+            stall_guard: true,
         }
+    }
+}
+
+/// Whether the residual has stopped decreasing beyond float resolution.
+///
+/// The residual used as the convergence measure shrinks geometrically until it hits the
+/// floating-point floor set by the coefficient magnitudes and the arithmetic itself. From then on
+/// consecutive iterates differ by at most a relative machine epsilon, so further iterations cannot
+/// refine the roots and the loop would burn every remaining iteration up to
+/// [`Options::max_iters`]. This companion test to the absolute threshold detects that stagnation,
+/// mirroring `ellalgo`'s stall guard.
+///
+/// # Examples
+///
+/// ```
+/// use ginger::rootfinding::stalled;
+///
+/// assert!(!stalled(1.0, None));
+/// assert!(!stalled(0.0, Some(1.0)));
+/// assert!(stalled(1.0, Some(1.0)));
+/// assert!(!stalled(0.5, Some(1.0)));
+/// ```
+#[inline]
+pub fn stalled(tolerance: f64, tolerance_prev: Option<f64>) -> bool {
+    let Some(prev) = tolerance_prev else {
+        return false;
+    };
+    if tolerance <= 0.0 {
+        return false;
+    }
+    (prev - tolerance).abs() <= f64::EPSILON * tolerance
+}
+
+/// Confirmed stall test for a residual sequence that is not monotone.
+///
+/// [`stalled`] alone suffices when the convergence measure decreases monotonically, as the
+/// ellipsoid volume does in `ellalgo`. The root-finder residual does not: a two-cycle can repeat a
+/// value for one iteration before improving again, so an eps-equal pair is not yet evidence that no
+/// further progress is representable. Passing the residual of every iteration through this detector
+/// requires the stall test to hold on two consecutive iterations before the loop gives up.
+///
+/// # Examples
+///
+/// ```
+/// use ginger::rootfinding::StallDetector;
+///
+/// let mut detector = StallDetector::new();
+/// assert!(!detector.stalled(4.0));
+/// assert!(!detector.stalled(2.0));
+/// assert!(!detector.stalled(1.0));
+/// assert!(!detector.stalled(1.0)); // one eps-equal pair is not enough
+/// assert!(detector.stalled(1.0));
+/// ```
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StallDetector {
+    prev: Option<f64>,
+    prev2: Option<f64>,
+}
+
+impl StallDetector {
+    /// Create a detector with no recorded residuals.
+    #[inline]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record `tolerance` and report whether progress has stopped.
+    ///
+    /// Returns `true` when the residual has failed to decrease for two consecutive iterations.
+    #[inline]
+    pub fn stalled(&mut self, tolerance: f64) -> bool {
+        let confirmed = match self.prev {
+            Some(prev) => stalled(tolerance, self.prev) && stalled(prev, self.prev2),
+            None => false,
+        };
+        self.prev2 = self.prev;
+        self.prev = Some(tolerance);
+        confirmed
     }
 }
 
@@ -733,6 +821,85 @@ mod tests {
         assert_eq!(options.max_iters, 2000);
         assert_eq!(options.tolerance, 1e-12);
         assert_eq!(options.tol_ind, 1e-15);
+        assert!(options.stall_guard);
+    }
+
+    #[test]
+    fn test_stalled() {
+        assert!(!stalled(1.0, None));
+        assert!(!stalled(0.0, Some(1.0)));
+        assert!(stalled(1.0, Some(1.0)));
+        assert!(stalled(1.0, Some(1.0 + 1e-18)));
+        assert!(!stalled(1.0, Some(1.5)));
+    }
+
+    #[test]
+    fn test_stall_detector_needs_confirmation() {
+        // A single eps-equal pair is not enough: the residual sequence is not
+        // monotone (a two-cycle repeats a value once before improving again).
+        let mut detector = StallDetector::new();
+        assert!(!detector.stalled(4.0));
+        assert!(!detector.stalled(2.0));
+        assert!(!detector.stalled(1.0));
+        assert!(!detector.stalled(1.0));
+        assert!(detector.stalled(1.0));
+        // Improving again resets the guard.
+        assert!(!detector.stalled(0.5));
+        assert!(!detector.stalled(0.5));
+        assert!(detector.stalled(0.5));
+    }
+
+    /// Degree-6 polynomial whose residual floors out above `Options::tolerance`:
+    /// the corrections stop changing, so the unguarded loop hits `max_iters`
+    /// without improving anything.
+    const BAIRSTOW_STALL_COEFFS: [f64; 7] = [
+        -0.2173918691630039,
+        -9.045873749321583,
+        -5.261940253857345,
+        7.6656857364167585,
+        5.704831698973425,
+        -3.9633382721794224,
+        -8.97952173162988,
+    ];
+
+    /// Largest remainder from dividing the scaled polynomial by each factor.
+    fn bairstow_residual(coeffs: &[f64], vrs: &[Vec2]) -> f64 {
+        let scaled = scaled_coeffs(coeffs);
+        let degree = scaled.len() - 1;
+        vrs.iter().fold(0.0_f64, |worst, vr| {
+            let mut local = scaled.clone();
+            let va = horner(&mut local, degree, vr);
+            worst.max(va.x_.abs()).max(va.y_.abs())
+        })
+    }
+
+    #[test]
+    fn test_bairstow_stall_guard_stops_early() {
+        let options = Options {
+            max_iters: 400,
+            ..Options::default()
+        };
+        let mut vrs = initial_guess(&BAIRSTOW_STALL_COEFFS);
+        let (niter_on, converged_on) = pbairstow_even(&BAIRSTOW_STALL_COEFFS, &mut vrs, &options);
+
+        let options_off = Options {
+            stall_guard: false,
+            ..options
+        };
+        let mut vrs_off = initial_guess(&BAIRSTOW_STALL_COEFFS);
+        let (niter_off, converged_off) =
+            pbairstow_even(&BAIRSTOW_STALL_COEFFS, &mut vrs_off, &options_off);
+
+        assert_eq!(niter_off, 400);
+        assert!(!converged_off);
+        assert!(niter_on < niter_off);
+        // Stalled before the tolerance was met: an early stop, not a success.
+        assert!(!converged_on);
+        // The remaining iterations cannot refine the roots any further.
+        assert_approx_eq!(
+            bairstow_residual(&BAIRSTOW_STALL_COEFFS, &vrs),
+            bairstow_residual(&BAIRSTOW_STALL_COEFFS, &vrs_off)
+        );
     }
 
     // #[test]

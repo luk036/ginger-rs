@@ -109,6 +109,12 @@ use num_traits::{Num, Signed, Zero};
 
 - Return `(usize, bool)` tuples: `(number_of_iterations, converged)`
 - Use tolerance-based convergence checking
+- **Stall guard**: `Options::stall_guard` plus `rootfinding::StallDetector` stop
+  the loops once the residual has failed to decrease beyond floating-point
+  resolution for two consecutive iterations (mirrors `ellalgo`); a stalled stop
+  returns `(niter, false)` with `niter < max_iters`, keeping it distinct from an
+  iteration-cap stop. Applied by the sequential and Jacobi-MT policies and by the
+  atomic policy when it runs single-threaded
 
 ### Testing
 

@@ -15,6 +15,7 @@
 //! the execution mode (sequential Gauss-Seidel, Jacobi-MT, or atomic
 //! decoupled).
 
+use crate::rootfinding::StallDetector;
 use crate::seqlock::{AtomicComplex, AtomicVec2};
 use crate::Options;
 use num_complex::Complex;
@@ -112,6 +113,7 @@ where
     S: Step<T>,
 {
     let m = state.len();
+    let mut detector = StallDetector::new();
     for niter in 0..options.max_iters {
         let mut tolerance: f64 = 0.0;
         for idx in 0..m {
@@ -123,6 +125,9 @@ where
         }
         if tolerance < options.tolerance {
             return (niter, true);
+        }
+        if options.stall_guard && detector.stalled(tolerance) {
+            return (niter, false);
         }
     }
     (options.max_iters, false)
@@ -142,6 +147,7 @@ where
     }
     let m = state.len();
     let mut snapshot = vec![T::default(); m];
+    let mut detector = StallDetector::new();
     for niter in 0..options.max_iters {
         snapshot.copy_from_slice(state);
 
@@ -159,6 +165,9 @@ where
         }
         if tolerance < options.tolerance {
             return (niter, true);
+        }
+        if options.stall_guard && detector.stalled(tolerance) {
+            return (niter, false);
         }
     }
     (options.max_iters, false)
@@ -197,6 +206,7 @@ where
             }
             s.spawn(move |_| {
                 let mut niter = 0;
+                let mut detector = StallDetector::new();
                 loop {
                     if niter == options.max_iters {
                         results_ref.lock().unwrap().push((options.max_iters, false));
@@ -216,6 +226,14 @@ where
                     }
                     if max_tol < options.tolerance {
                         results_ref.lock().unwrap().push((niter, true));
+                        return;
+                    }
+                    // Only sound while this thread is the sole writer: with other
+                    // threads mutating the neighbours concurrently, a transitory
+                    // plateau in this chunk says nothing about representable
+                    // progress.
+                    if options.stall_guard && !use_mt && detector.stalled(max_tol) {
+                        results_ref.lock().unwrap().push((niter, false));
                         return;
                     }
                     niter += 1;

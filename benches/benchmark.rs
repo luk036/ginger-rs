@@ -65,6 +65,7 @@ fn bench_deg8(c: &mut Criterion) {
         max_iters: 2000,
         tolerance: 1e-12,
         tol_ind: 1e-15,
+        stall_guard: true,
     });
 
     let mut group = c.benchmark_group("deg8");
@@ -151,6 +152,7 @@ fn bench_fir(c: &mut Criterion) {
         max_iters: 2000,
         tolerance: 1e-2,
         tol_ind: 1e-15,
+        stall_guard: true,
     });
 
     let mut group = c.benchmark_group("fir_deg48");
@@ -209,6 +211,7 @@ fn bench_fir(c: &mut Criterion) {
         max_iters: 2000,
         tolerance: 1e-8,
         tol_ind: 1e-15,
+        stall_guard: true,
     });
 
     let mut group = c.benchmark_group("fir_aberth");
